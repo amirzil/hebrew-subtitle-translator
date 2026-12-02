@@ -108,6 +108,22 @@ def extract_audio(video_path):
     return audio_path
 
 
+def extract_audio_wav(video_path):
+    """Extract 16kHz mono PCM WAV for diarization (pyannote needs sample-exact audio; MP3's
+    encoder delay/padding throws off its chunk reader). Returns path to temp audio file."""
+    _check_ffmpeg()
+    audio_path = make_temp(".wav")
+    cmd = [
+        "ffmpeg", "-y", "-i", video_path,
+        "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+        audio_path,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"ffmpeg error:\n{result.stderr}")
+    return audio_path
+
+
 def _check_ffmpeg():
     if subprocess.run(["which", "ffmpeg"], capture_output=True).returncode != 0:
         sys.exit("ffmpeg not found. Install with: brew install ffmpeg")
@@ -365,8 +381,12 @@ def diarize(audio_path, hf_token):
         print(f"  Diarization failed: {e}")
         return None
 
+    # pyannote.audio 4.x returns a DiarizeOutput wrapper (.speaker_diarization is the
+    # Annotation); older versions return the Annotation directly.
+    annotation = getattr(diarization, "speaker_diarization", diarization)
+
     turns = []
-    for turn, _, speaker in diarization.itertracks(yield_label=True):
+    for turn, _, speaker in annotation.itertracks(yield_label=True):
         turns.append({"start": turn.start, "end": turn.end, "speaker": speaker})
 
     return turns
@@ -794,7 +814,8 @@ def process_file(input_path, output_path, hints, keep_audio, hf_token, no_diariz
             print(f"  Assigned {unique_speakers} speakers across {len(segments)} segments")
         elif hf_token:
             print("Running speaker diarization...")
-            turns = diarize(audio_path, hf_token)
+            wav_path = extract_audio_wav(input_path)
+            turns = diarize(wav_path, hf_token)
             if turns:
                 cache["diarization_turns"] = turns
                 _save_cache(input_path, cache)
